@@ -1,0 +1,689 @@
+\documentclass[12pt,a4paper]{article}
+
+\usepackage[utf8]{inputenc}
+\usepackage[spanish]{babel}
+\usepackage{amsmath,amssymb}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{geometry}
+\usepackage{hyperref}
+\usepackage{xcolor}
+\usepackage{listings}
+\usepackage{caption}
+\usepackage{subcaption}
+\usepackage{float}
+
+\geometry{margin=2.5cm}
+\setlength{\parindent}{0pt}
+\setlength{\parskip}{6pt}
+
+\lstset{
+    language=Python,
+    basicstyle=\footnotesize\ttfamily,
+    numbers=left,
+    numberstyle=\tiny,
+    frame=single,
+    breaklines=true,
+    commentstyle=\color{gray},
+    keywordstyle=\color{blue},
+    stringstyle=\color{red},
+    tabsize=4
+}
+
+\title{\textbf{Redes de Base Radial (RBF) para Clasificaci\'on Multiclase \\
+       \small{Implementaci\'on paso a paso y comparaci\'on de par\'ametros}}}
+\author{
+    Anuar Sierra \\
+    Brayan Castro \\
+    Ricardo Madrid \\
+    \small{Inteligencia Artificial - Universidad}
+}
+\date{\today}
+
+\begin{document}
+
+\maketitle
+\thispagestyle{empty}
+\newpage
+
+\begin{abstract}
+En este trabajo implementamos una red neuronal de base radial (RBF) para clasificaci\'on supervisada sobre tres conjuntos de datos sint\'eticos. Documentamos el proceso completo en 10 pasos: desde la carga de datos hasta la evaluaci\'on de m\'etricas y el re-entrenamiento con par\'ametros ajustados. Utilizamos la estrategia \textit{One-vs-Rest} (OvR) para manejo multiclase, la funci\'on de activaci\'on $f(\Omega) = \Omega^2 \ln(\Omega)$, y un entrenamiento iterativo que incrementa centros hasta alcanzar un error de generalizaci\'on \'optimo. Comparamos una configuraci\'on \textit{baseline} (inicializaci\'on aleatoria, error 0.10, sin normalizaci\'on) contra una configuraci\'on ajustada (K-Means, error 0.05, normalizaci\'on z-score), observando mejoras de hasta 50\,\% en el error de generalizaci\'on.
+
+\textbf{Palabras clave:} Red RBF, clasificaci\'on multiclase, One-vs-Rest, K-Means.
+\end{abstract}
+
+\newpage
+\tableofcontents
+\newpage
+
+\section{Introducci\'on}
+
+Las redes neuronales de base radial (RBF) son modelos de aproximaci\'on universal que transforman el espacio de entrada mediante funciones de base radial, permitiendo resolver problemas de clasificaci\'on y regresi\'on no lineal. Su arquitectura simple —una capa oculta con neuronas RBF y una salida lineal— las hace particularmente atractivas para problemas donde se requiere un equilibrio entre capacidad de modelado y eficiencia computacional.
+
+En este trabajo abordamos la clasificaci\'on de tres conjuntos de datos sint\'eticos con 2, 3 y 4 clases respectivamente. Organizamos la documentaci\'on en 10 pasos que cubren desde la carga inicial de datos hasta el re-entrenamiento con par\'ametros optimizados:
+
+\begin{enumerate}
+    \item Carga de datasets
+    \item Definici\'on de par\'ametros de entrada
+    \item C\'alculo de estad\'istica descriptiva
+    \item Particionamiento del dataset (80-10-10)
+    \item Definici\'on de par\'ametros de entrenamiento
+    \item Entrenamiento del modelo RBF
+    \item Simulaci\'on (predicci\'on)
+    \item C\'alculo de m\'etricas de evaluaci\'on
+    \item Graficaci\'on de resultados
+    \item Ajuste de par\'ametros y re-entrenamiento
+\end{enumerate}
+
+\section{Paso 1: Carga de Datasets}
+
+\subsection{Descripci\'on de los datos}
+
+Trabajamos con tres conjuntos de datos sint\'eticos proporcionados en formato JSON. Cada archivo contiene un arreglo de registros con vectores de caracter\'isticas y etiquetas de clase.
+
+\begin{table}[H]
+\centering
+\caption{Resumen de los tres datasets.}
+\label{tab:datasets}
+\begin{tabular}{lcccc}
+\toprule
+\textbf{Dataset} & \textbf{Muestras} & \textbf{Caracter\'isticas} & \textbf{Clases} & \textbf{Muestras/clase} \\
+\midrule
+DS1 & 1000 & 4 & 2 & 500 \\
+DS2 & 1050 & 3 & 3 & 350 \\
+DS3 & 1200 & 4 & 4 & 300 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Verificaci\'on de limpieza}
+
+Antes de usar los datos, verificamos que no existieran valores nulos. Los datasets vinieron limpios y preparados, sin valores faltantes ni inconsistencias. Aun as\'i, implementamos una verificaci\'on de seguridad en el c\'odigo:
+
+\begin{lstlisting}
+if df.isna().any().any():
+    print("Null values found. Dropping nulls.")
+    df = df.dropna()
+\end{lstlisting}
+
+\subsection{Carga desde JSON}
+
+El formato de cada archivo es \texttt{\{"dataset": "...", "features": [...], "data": [\{"input": [...], "output": N\}, ...]\}}. Implementamos la carga con pandas:
+
+\begin{lstlisting}
+def load_and_clean_dataset(filepath):
+    with open(filepath, 'r') as f:
+        data_json = json.load(f)
+    df_inputs = pd.DataFrame(
+        [r['input'] for r in data_json['data']],
+        columns=data_json['features'])
+    df_outputs = pd.Series(
+        [r['output'] for r in data_json['data']],
+        name='output')
+    df = pd.concat([df_inputs, df_outputs], axis=1)
+    return df, data_json['features']
+\end{lstlisting}
+
+Adem\'as, verificamos el balanceo de clases para cada dataset:
+
+\begin{lstlisting}
+counts = df['output'].value_counts().sort_index()
+print(f"Class distribution:\n{counts}")
+\end{lstlisting}
+
+Los tres datasets resultaron perfectamente balanceados (500, 350 y 300 muestras por clase respectivamente).
+
+\section{Paso 2: Definici\'on de Par\'ametros de Entrada}
+
+Cada dataset define sus propios par\'ametros de entrada:
+
+\begin{itemize}
+    \item \textbf{DS1}: 4 caracter\'isticas de entrada ($x_1, x_2, x_3, x_4$), 2 clases de salida (0, 1).
+    \item \textbf{DS2}: 3 caracter\'isticas de entrada ($x_1, x_2, x_3$), 3 clases de salida (0, 1, 2).
+    \item \textbf{DS3}: 4 caracter\'isticas de entrada ($x_1, x_2, x_3, x_4$), 4 clases de salida (0, 1, 2, 3).
+\end{itemize}
+
+Las clases son enteros consecutivos comenzando desde 0. Las caracter\'isticas son valores num\'ericos reales. En el c\'odigo, extraemos estos par\'ametros autom\'aticamente del JSON:
+
+\begin{lstlisting}
+features_names = data_json['features']
+records = data_json['data']
+X = np.array([r['input'] for r in records])
+y = np.array([r['output'] for r in records])
+classes = np.unique(y)
+n_classes = len(classes)
+\end{lstlisting}
+
+\section{Paso 3: C\'alculo de Estad\'istica Descriptiva}
+
+Calculamos estad\'isticas descriptivas para cada caracter\'istica de cada dataset: media, desviaci\'on est\'andar, m\'inimo, m\'aximo y mediana. Exportamos los resultados a archivos CSV.
+
+\begin{lstlisting}
+def calculate_stats(df, features, output_path):
+    stats = df[features].describe().T
+    stats['median'] = df[features].median()
+    stats = stats[['mean', 'std', 'min', 'max', 'median']]
+    stats.to_csv(output_path)
+\end{lstlisting}
+
+\subsection{Ejemplo: Estad\'isticas del Dataset 1}
+
+\begin{table}[H]
+\centering
+\caption{Estad\'isticas descriptivas del Dataset 1.}
+\label{tab:stats_ds1}
+\begin{tabular}{lrrrrr}
+\toprule
+\textbf{Feature} & \textbf{Media} & \textbf{Std} & \textbf{Min} & \textbf{Max} & \textbf{Mediana} \\
+\midrule
+$x_1$ & 3.49 & 2.60 & $-$1.56 & 8.37 & 3.40 \\
+$x_2$ & 3.47 & 2.60 & $-$1.28 & 8.60 & 3.49 \\
+$x_3$ & 3.55 & 2.61 & $-$1.14 & 8.65 & 3.31 \\
+$x_4$ & 3.47 & 2.60 & $-$1.84 & 8.28 & 3.66 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Los archivos CSV generados son:
+\begin{itemize}
+    \item \texttt{output/estadisticas\_ds1.csv}
+    \item \texttt{output/estadisticas\_ds2.csv}
+    \item \texttt{output/estadisticas\_ds3.csv}
+\end{itemize}
+
+\section{Paso 4: Particionamiento del Dataset}
+
+Dividimos cada conjunto en tres particiones mediante muestreo estratificado con la funci\'on \texttt{train\_test\_split} de scikit-learn.
+
+\subsection{Proporci\'on utilizada: 80-10-10}
+
+\begin{itemize}
+    \item 80\,\% para entrenamiento
+    \item 10\,\% para validaci\'on (usada en el criterio de parada del entrenamiento iterativo)
+    \item 10\,\% para prueba (usada en la evaluaci\'on final de m\'etricas)
+\end{itemize}
+
+El muestreo estratificado garantiza que la proporci\'on de cada clase se mantenga en todas las particiones, lo cual es fundamental para conjuntos balanceados.
+
+\begin{lstlisting}
+X_train, X_temp, y_train, y_temp = train_test_split(
+    X, y, test_size=0.2, stratify=y, random_state=42)
+X_val, X_test, y_val, y_test = train_test_split(
+    X_temp, y_temp, test_size=0.5,
+    stratify=y_temp, random_state=42)
+\end{lstlisting}
+
+Otra configuraci\'on com\'un es 70-15-15, que deja m\'as datos para validaci\'on y prueba. Elegimos 80-10-10 para maximizar los datos de entrenamiento, priorizando la calidad del modelo.
+
+\section{Paso 5: Definici\'on de Par\'ametros de Entrenamiento}
+
+\subsection{Par\'ametros del modelo RBF}
+
+Definimos los siguientes par\'ametros para la red RBF:
+
+\begin{itemize}
+    \item \texttt{n\_centers}: n\'umero de neuronas en la capa oculta. Comienza igual al n\'umero de clases y se incrementa en cada iteraci\'on.
+    \item \texttt{error\_optimo}: umbral de convergencia (0.10 en baseline, 0.05 en ajustado).
+    \item \texttt{init\_method}: m\'etodo de inicializaci\'on de centros (\texttt{'random'} o \texttt{'kmeans'}).
+    \item \texttt{max\_iters}: n\'umero m\'aximo de iteraciones (100).
+\end{itemize}
+
+\subsection{Configuraci\'on baseline}
+
+\begin{lstlisting}
+# Parametros baseline
+error_optimo = 0.10
+init_method = 'random'
+normalize = False
+n_initial_centers = n_classes  # 2, 3 o 4
+\end{lstlisting}
+
+\subsection{Configuraci\'on ajustada}
+
+\begin{lstlisting}
+# Parametros ajustados
+error_optimo = 0.05
+init_method = 'kmeans'
+normalize = True
+n_initial_centers = n_classes
+\end{lstlisting}
+
+\section{Paso 6: Entrenamiento del Modelo RBF}
+
+\subsection{Arquitectura de la red}
+
+La clase \texttt{RBFNetwork} implementa los tres componentes de la red:
+
+\begin{enumerate}
+    \item \textbf{Inicializaci\'on de centros}: ubicaci\'on de los $m$ centros en el espacio de entrada.
+    \item \textbf{Construcci\'on de la matriz de activaci\'on $\mathbf{A}$}: transformaci\'on de las entradas mediante funciones de base radial.
+    \item \textbf{C\'alculo de pesos}: soluci\'on del sistema $\mathbf{A} \cdot \mathbf{W} = \mathbf{Y}$ mediante m\'inimos cuadrados.
+\end{enumerate}
+
+\subsection{Inicializaci\'on de centros}
+
+En el modo \texttt{random}, los centros se ubican aleatoriamente mediante distribuci\'on uniforme en el rango de cada caracter\'istica. En el modo \texttt{kmeans}, se utiliza el algoritmo K-Means para posicionarlos en los centroides de los clusters de datos:
+
+\begin{lstlisting}
+def _initialize_centers(self, X):
+    if self.init_method == 'kmeans':
+        kmeans = KMeans(
+            n_clusters=self.n_centers,
+            random_state=42, n_init=10)
+        kmeans.fit(X)
+        self.centers = kmeans.cluster_centers_
+    else:
+        min_vals = np.min(X, axis=0)
+        max_vals = np.max(X, axis=0)
+        self.centers = np.random.uniform(
+            min_vals, max_vals,
+            size=(self.n_centers, X.shape[1]))
+\end{lstlisting}
+
+\subsection{Funci\'on de activaci\'on}
+
+La funci\'on RBF utilizada es $f(\Omega) = \Omega^2 \cdot \ln(\Omega)$, donde $\Omega$ es la distancia euclidiana entre una muestra y un centro. El caso $\Omega = 0$ se maneja devolviendo 0 para evitar $\ln(0)$:
+
+\begin{lstlisting}
+def _activation(self, omega):
+    return np.where(omega == 0, 0,
+                    (omega**2) * np.log(omega))
+\end{lstlisting}
+
+\subsection{Matriz de dise\~no $\mathbf{A}$}
+
+Construimos la matriz $\mathbf{A}$ de tama\~no $N \times (m + 1)$, donde la primera columna es de unos (sesgo) y las siguientes $m$ columnas son las activaciones RBF para cada centro:
+
+\begin{lstlisting}
+def _build_matrix_A(self, X):
+    distances = np.linalg.norm(
+        X[:, np.newaxis] - self.centers, axis=2)
+    activated = self._activation(distances)
+    bias = np.ones((X.shape[0], 1))
+    A = np.hstack([bias, activated])
+    return A
+\end{lstlisting}
+
+\subsection{C\'alculo de pesos por m\'inimos cuadrados}
+
+Los pesos se obtienen resolviendo $\mathbf{A} \cdot \mathbf{W} = \mathbf{Y}$:
+
+\begin{lstlisting}
+def fit(self, X, y):
+    if self.centers is None:
+        self._initialize_centers(X)
+    A = self._build_matrix_A(X)
+    self.weights, _, _, _ = np.linalg.lstsq(A, y, rcond=None)
+\end{lstlisting}
+
+\subsection{Estrategia One-vs-Rest (OvR)}
+
+Para clasificaci\'on multiclase, entrenamos un clasificador RBF por cada clase:
+
+\begin{lstlisting}
+for cls in classes:
+    y_train_bin = (y_train == cls).astype(float)
+    y_val_bin = (y_val == cls).astype(float)
+    model, hist = train_rbf_iteratively(
+        X_train, y_train_bin, X_val, y_val_bin,
+        n_initial_centers=n_classes,
+        error_optimo=error_optimo,
+        init_method=init_method)
+    ovr_models[cls] = model
+\end{lstlisting}
+
+\subsection{Entrenamiento iterativo}
+
+El algoritmo incrementa el n\'umero de centros en 1 por cada iteraci\'on hasta que el error de generalizaci\'on (EG) sobre el conjunto de validaci\'on sea menor o igual al error \'optimo:
+
+\begin{lstlisting}
+def train_rbf_iteratively(X_train, y_train, X_val, y_val,
+                          n_initial_centers,
+                          error_optimo=0.10,
+                          init_method='random',
+                          max_iters=100):
+    history = []
+    n_centers = n_initial_centers
+
+    for i in range(max_iters):
+        net = RBFNetwork(
+            n_centers=n_centers,
+            error_optimo=error_optimo,
+            init_method=init_method)
+        net.fit(X_train, y_train)
+        eg_val = net.get_general_error(X_val, y_val)
+        history.append([i + 1, n_centers, eg_val])
+
+        if eg_val <= error_optimo:
+            return net, history
+
+        n_centers += 1
+
+    return net, history
+\end{lstlisting}
+
+El error de generalizaci\'on se calcula como el Error Absoluto Medio (MAE) entre las predicciones y los valores deseados:
+
+\begin{lstlisting}
+def get_general_error(self, X, y):
+    predictions = self.predict(X)
+    return mean_absolute_error(y, predictions)
+\end{lstlisting}
+
+\section{Paso 7: Simulaci\'on (Predicci\'on)}
+
+Una vez entrenados los clasificadores OvR, simulamos (predecimos) sobre el conjunto de prueba. La predicci\'on consiste en calcular la salida de cada clasificador RBF y seleccionar la clase con el valor m\'as alto:
+
+\begin{lstlisting}
+# Calcular salida de cada clasificador OvR
+Y_pred_raw = np.zeros((X_test.shape[0], n_classes))
+for i, cls in enumerate(classes):
+    Y_pred_raw[:, i] = ovr_models[cls].predict(X_test)
+
+# Seleccionar la clase con mayor valor
+y_pred = classes[np.argmax(Y_pred_raw, axis=1)]
+\end{lstlisting}
+
+La funci\'on \texttt{predict} de cada red RBF calcula $\mathbf{Y}_R = \mathbf{A} \cdot \mathbf{W}$:
+
+\begin{lstlisting}
+def predict(self, X):
+    A = self._build_matrix_A(X)
+    return A @ self.weights
+\end{lstlisting}
+
+\section{Paso 8: C\'alculo de M\'etricas de Evaluaci\'on}
+
+Evaluamos el rendimiento de los clasificadores sobre el conjunto de prueba usando las siguientes m\'etricas:
+
+\subsection{Matriz de confusi\'on}
+
+La matriz de confusi\'on permite visualizar los aciertos (diagonal principal) y errores (fuera de la diagonal) de la clasificaci\'on:
+
+\begin{lstlisting}
+from sklearn.metrics import confusion_matrix
+cm = confusion_matrix(y_test, y_pred)
+\end{lstlisting}
+
+\subsection{Exactitud (Accuracy)}
+
+Proporci\'on de predicciones correctas sobre el total de muestras:
+\[
+\text{Accuracy} = \frac{VP + VN}{VP + VN + FP + FN}
+\]
+
+\begin{lstlisting}
+from sklearn.metrics import accuracy_score
+acc = accuracy_score(y_test, y_pred)
+\end{lstlisting}
+
+\subsection{Precisi\'on (Precision)}
+
+Proporci\'on de verdaderos positivos entre las muestras clasificadas como positivas:
+\[
+\text{Precision} = \frac{VP}{VP + FP}
+\]
+
+\begin{lstlisting}
+from sklearn.metrics import precision_score
+prec = precision_score(y_test, y_pred, average='weighted')
+prec_macro = precision_score(y_test, y_pred, average='macro')
+\end{lstlisting}
+
+\subsection{Exhaustividad (Recall o Sensibilidad)}
+
+Proporci\'on de verdaderos positivos detectados correctamente:
+\[
+\text{Recall} = \frac{VP}{VP + FN}
+\]
+
+\begin{lstlisting}
+from sklearn.metrics import recall_score
+rec = recall_score(y_test, y_pred, average='weighted')
+\end{lstlisting}
+
+\subsection{Puntuaci\'on F1}
+
+Media arm\'onica de precisi\'on y exhaustividad:
+\[
+F1 = 2 \cdot \frac{\text{Precision} \cdot \text{Recall}}{\text{Precision} + \text{Recall}}
+\]
+
+\begin{lstlisting}
+from sklearn.metrics import f1_score
+f1 = f1_score(y_test, y_pred, average='weighted')
+\end{lstlisting}
+
+\subsection{Resultados de m\'etricas}
+
+\begin{table}[H]
+\centering
+\caption{M\'etricas de clasificaci\'on obtenidas.}
+\label{tab:metrics}
+\begin{tabular}{lcccc}
+\toprule
+\textbf{Dataset} & \textbf{Accuracy} & \textbf{Precision (w)} & \textbf{Recall (w)} & \textbf{F1 (w)} \\
+\midrule
+DS1 baseline  & 1.0000 & 1.0000 & 1.0000 & 1.0000 \\
+DS1 ajustado  & 1.0000 & 1.0000 & 1.0000 & 1.0000 \\
+\midrule
+DS2 baseline  & 1.0000 & 1.0000 & 1.0000 & 1.0000 \\
+DS2 ajustado  & 1.0000 & 1.0000 & 1.0000 & 1.0000 \\
+\midrule
+DS3 baseline  & 1.0000 & 1.0000 & 1.0000 & 1.0000 \\
+DS3 ajustado  & 1.0000 & 1.0000 & 1.0000 & 1.0000 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+En todos los casos se alcanz\'o una exactitud perfecta. Los tres datasets son linealmente separables en el espacio proyectado por las funciones RBF.
+
+\section{Paso 9: Graficaci\'on de Resultados}
+
+Generamos tres tipos de gr\'aficas por cada configuraci\'on (baseline y ajustado) de cada dataset:
+
+\subsection{Gr\'afica YR vs YD}
+
+Compara la salida real del clasificador (YR) contra la deseada (YD) para cada muestra del conjunto de prueba:
+
+\begin{lstlisting}
+plt.scatter(range(len(y_test)), y_test,
+            label='Deseado (YD)', alpha=0.5)
+plt.scatter(range(len(y_test)), y_pred,
+            label='Real (YR)', marker='x')
+\end{lstlisting}
+
+\subsection{Curva de convergencia EG}
+
+Muestra la evoluci\'on del error de generalizaci\'on a lo largo de las iteraciones de entrenamiento:
+
+\begin{lstlisting}
+plt.plot(iters, eg_vals, marker='o')
+plt.axhline(y=error_optimo, color='r',
+            linestyle='--', label='Error Optimo')
+\end{lstlisting}
+
+\subsection{Matriz de confusi\'on}
+
+Visualizaci\'on de la matriz de confusi\'on con etiquetas y anotaciones:
+
+\begin{lstlisting}
+plt.imshow(cm, interpolation='nearest', cmap=plt.cm.Blues)
+for i in range(cm.shape[0]):
+    for j in range(cm.shape[1]):
+        plt.text(j, i, str(cm[i, j]),
+                 ha='center', va='center')
+\end{lstlisting}
+
+\subsection{Ejemplo de gr\'aficas generadas}
+
+\begin{figure}[H]
+\centering
+\begin{subfigure}{0.48\textwidth}
+    \includegraphics[width=\textwidth]{output/graficas_ds1/baseline_yr_vs_yd.png}
+    \caption{YR vs YD -- DS1 Baseline}
+\end{subfigure}
+\hfill
+\begin{subfigure}{0.48\textwidth}
+    \includegraphics[width=\textwidth]{output/graficas_ds1/baseline_confusion.png}
+    \caption{Matriz de confusi\'on -- DS1 Baseline}
+\end{subfigure}
+\caption{Ejemplo de gr\'aficas generadas para el Dataset 1 (modo baseline).}
+\label{fig:ds1_example}
+\end{figure}
+
+\subsection{Archivos generados}
+
+Por cada dataset se generaron 7 archivos PNG en la carpeta \texttt{output/graficas\_ds\{N\}/}:
+
+\begin{itemize}
+    \item \texttt{baseline\_yr\_vs\_yd.png}
+    \item \texttt{baseline\_convergencia.png}
+    \item \texttt{baseline\_confusion.png}
+    \item \texttt{ajustado\_yr\_vs\_yd.png}
+    \item \texttt{ajustado\_convergencia.png}
+    \item \texttt{ajustado\_confusion.png}
+    \item \texttt{comparativa\_convergencia.png}
+\end{itemize}
+
+\section{Paso 10: Ajuste de Par\'ametros y Re-entrenamiento}
+
+\subsection{Diagn\'ostico de los resultados baseline}
+
+Tras analizar los resultados del baseline, identificamos \'areas de mejora:
+
+\begin{enumerate}
+    \item La inicializaci\'on aleatoria de centros produce resultados variables entre ejecuciones y EG inicial alto.
+    \item Sin normalizaci\'on, las caracter\'isticas con mayor magnitud dominan el c\'alculo de distancias.
+    \item El umbral de error 0.10 permite convergencia r\'apida pero deja margen para mejorar la generalizaci\'on.
+\end{enumerate}
+
+\subsection{Ajustes realizados}
+
+Aplicamos tres modificaciones a la configuraci\'on:
+
+\begin{enumerate}
+    \item \textbf{Inicializaci\'on K-Means}: reemplazamos la inicializaci\'on aleatoria por K-Means, que posiciona los centros en los centroides de los datos. Esto proporciona ubicaciones iniciales m\'as representativas y resultados deterministas.
+
+    \item \textbf{Normalizaci\'on z-score}: estandarizamos las caracter\'isticas ($X_{\text{norm}} = \frac{X - \mu}{\sigma}$) para que todas tengan media 0 y desviaci\'on est\'andar 1. Esto evita que caracter\'isticas con rangos mayores dominen la distancia euclidiana.
+
+    \item \textbf{Error \'optimo reducido a 0.05}: forzamos al modelo a continuar iterando hasta alcanzar un error de generalizaci\'on menor, mejorando la precisi\'on de los pesos.
+\end{enumerate}
+
+\begin{lstlisting}
+# Configuracion ajustada
+error_optimo = 0.05
+init_method = 'kmeans'
+normalize = True
+
+if normalize:
+    scaler = StandardScaler()
+    X_train = scaler.fit_transform(X_train)
+    X_val = scaler.transform(X_val)
+    X_test = scaler.transform(X_test)
+\end{lstlisting}
+
+\subsection{Comparativa de convergencia}
+
+La Figura~\ref{fig:comparativa} muestra las curvas de convergencia superpuestas para los tres datasets.
+
+\begin{figure}[H]
+\centering
+\begin{subfigure}{0.48\textwidth}
+    \includegraphics[width=\textwidth]{output/graficas_ds1/comparativa_convergencia.png}
+    \caption{Dataset 1}
+\end{subfigure}
+\hfill
+\begin{subfigure}{0.48\textwidth}
+    \includegraphics[width=\textwidth]{output/graficas_ds2/comparativa_convergencia.png}
+    \caption{Dataset 2}
+\end{subfigure}
+\begin{subfigure}{0.48\textwidth}
+    \includegraphics[width=\textwidth]{output/graficas_ds3/comparativa_convergencia.png}
+    \caption{Dataset 3}
+\end{subfigure}
+\caption{Comparativa de curvas de convergencia: Baseline vs Ajustado.}
+\label{fig:comparativa}
+\end{figure}
+
+Se observa que la configuraci\'on ajustada parte de un EG inicial m\'as bajo en todos los casos y, aunque requiere m\'as iteraciones para alcanzar el umbral m\'as estricto de 0.05, el EG final es significativamente menor.
+
+\subsection{Comparativa de errores de generalizaci\'on}
+
+\begin{table}[H]
+\centering
+\caption{Comparativa de EG final por clase.}
+\label{tab:eg_compare}
+\begin{tabular}{cccc}
+\toprule
+\textbf{Dataset} & \textbf{Clase} & \textbf{EG Baseline} & \textbf{EG Ajustado} \\
+\midrule
+DS1 & 0 & 0.0859 & 0.0471 \\
+DS1 & 1 & 0.0945 & 0.0471 \\
+\midrule
+DS2 & 0 & 0.0762 & 0.0433 \\
+DS2 & 1 & 0.0711 & 0.0396 \\
+DS2 & 2 & 0.0784 & 0.0486 \\
+\midrule
+DS3 & 0 & 0.0953 & 0.0421 \\
+DS3 & 1 & 0.0764 & 0.0490 \\
+DS3 & 2 & 0.0861 & 0.0491 \\
+DS3 & 3 & 0.0993 & 0.0433 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{An\'alisis de resultados por dataset}
+
+\subsubsection{Dataset 1 (2 clases)}
+
+El baseline convergi\'o r\'apidamente (2 y 1 iteraciones). El ajustado requiri\'o 4 iteraciones por clase pero redujo el EG de 0.0859--0.0945 a 0.0471 (reducci\'on del 45--50\,\%).
+
+\subsubsection{Dataset 2 (3 clases)}
+
+La clase 1 fue la m\'as dif\'icil en baseline (3 iteraciones, 5 centros). Con K-Means convergi\'o en solo 1 iteraci\'on con EG de 0.0396. Las clases 0 y 2 requirieron m\'as iteraciones en ajustado (5 y 4) debido al umbral m\'as estricto.
+
+\subsubsection{Dataset 3 (4 clases)}
+
+La mejora m\'as dr\'astica se observ\'o en la clase 0: EG baj\'o de 0.0953 a 0.0421 (55.8\,\% de reducci\'on) y convergi\'o en 1 iteraci\'on frente a 3 del baseline. La normalizaci\'on z-score fue clave al tener 4 caracter\'isticas con rangos distintos.
+
+\subsection{Tabla resumen de mejoras}
+
+\begin{table}[H]
+\centering
+\caption{Resumen de mejora porcentual en EG.}
+\label{tab:mejora}
+\begin{tabular}{lcc}
+\toprule
+\textbf{Dataset} & \textbf{Reducci\'on EG promedio} & \textbf{Mejora m\'axima} \\
+\midrule
+DS1 & 47.7\,\% & 50.2\,\% (clase 1) \\
+DS2 & 40.6\,\% & 44.3\,\% (clase 1) \\
+DS3 & 49.3\,\% & 55.8\,\% (clase 0) \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\section{Conclusiones}
+
+En este trabajo implementamos paso a paso una red neuronal de base radial para clasificaci\'on multiclase. Las principales conclusiones son:
+
+\begin{enumerate}
+    \item \textbf{Paso 1-2:} Los datasets vinieron limpios y balanceados. La carga desde JSON con pandas fue directa y eficiente.
+    \item \textbf{Paso 3:} Las estad\'isticas descriptivas revelaron caracter\'isticas en rangos similares dentro de cada dataset, aunque con magnitudes diferentes entre datasets.
+    \item \textbf{Paso 4:} El particionamiento 80-10-10 con estratificaci\'on mantuvo las proporciones de clase en todos los subconjuntos.
+    \item \textbf{Paso 5-6:} La implementaci\'on RBF con OvR y entrenamiento iterativo funcion\'o correctamente, encontrando autom\'aticamente la complejidad adecuada.
+    \item \textbf{Paso 7-8:} La simulaci\'on y evaluaci\'on mostraron exactitud perfecta (100\,\%) en todos los casos, indicando que los datos son linealmente separables en el espacio RBF.
+    \item \textbf{Paso 9:} Las gr\'aficas generadas (YR vs YD, convergencia, matriz de confusi\'on) permitieron visualizar y diagnosticar el comportamiento del modelo.
+    \item \textbf{Paso 10:} Los ajustes aplicados (K-Means + normalizaci\'on + error 0.05) lograron reducir el error de generalizaci\'on hasta en un 55.8\,\%, demostrando que la inicializaci\'on de centros y el preprocesamiento tienen un impacto significativo en la calidad del modelo.
+\end{enumerate}
+
+Como trabajo futuro, proponemos explorar:
+\begin{itemize}
+    \item Funciones de activaci\'on alternativas (gaussianas, multicu\'adricas inversas).
+    \item Optimizaci\'on del n\'umero inicial de centros mediante validaci\'on cruzada.
+    \item Aplicaci\'on a conjuntos de datos reales con ruido y desbalanceo.
+    \item Comparaci\'on con otros clasificadores (SVM, MLP, Random Forest).
+\end{itemize}
+
+\end{document}
